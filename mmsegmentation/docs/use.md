@@ -106,15 +106,15 @@ python tools/solar.py preview --device cuda:1 --limit 1 --output work_dirs/targe
 
 ## 4. 使用主配置在第二张 A4000 上训练、验证和测试
 
-当前 massformer_r50_solar_general.py 已切换为 Windows 单张 RTX A4000 的完整数据训练配置：cuda:1、batch size 4、512×512 裁块、FP32、无梯度累积。激活 massformer，自行在 mmsegmentation 目录中执行：
+当前 massformer_r50_solar_general.py 已切换为 Windows 单张 RTX A4000 的完整数据训练配置：cuda:1、batch size 8、512×512 裁块、FP32、无梯度累积。激活 massformer，自行在 mmsegmentation 目录中执行：
 
 ```bat
 python tools/train.py configs/massformer/massformer_r50_solar_general.py
 ```
 
-默认训练 20000 次，每 1000 次用完整 val 验证、保存一次迭代权重，并对固定四张验证图保存四栏效果图；loss、学习率等仍每次迭代记录。三个 split 的 indices 均为 None：train 用于更新，val 用于选模型，test 只在单独执行测试时使用。数据与源权重路径保留配置中的 C 盘路径，换电脑后若位置不同，先修改 data_root 和 pretrained_checkpoint。
+默认训练 110300 次，按当前训练集 17648 张、单卡 batch size 8、无梯度累积换算为完整遍历训练集 50 轮。每 2206 次使用完整 val 验证一次，每 1000 次保存迭代权重及固定四张验证图的四栏效果图；最后一次更新也保存权重和图片，loss、学习率等仍每次迭代记录。三个 split 的 indices 均为 None：train 用于更新，val 用于选模型，test 只在单独执行测试时使用。当前数据路径为 E:/zyworkspace/project/datasets/dis/General，源权重为 E:/zyworkspace/project/weights/MaSS13K/iter_80000.pth；应在目标电脑确认实际存在。权重当前路径不含 cv 子目录，如果实际仍放在 weights/cv/MaSS13K 下，需对应补上。
 
-训练输出为 work_dirs/massformer_solar_general/exp1/train，测试输出为同一实验的 exp1/test，预测掩码放入 exp1/test/masks。保留用户已设置的 exp1/train 目录和 batch size 4；已有初始化权重时新训练会拒绝覆盖，新实验换新目录，已有训练快照则按第 5 节续训。
+训练输出为 work_dirs/massformer_solar_general/exp1-epoch50/train，测试输出为同一实验的 exp1-epoch50/test，预测掩码放入 exp1-epoch50/test/masks。保留用户已设置的 exp1-epoch50/train 目录和 batch size 8；已有初始化权重时新训练会拒绝覆盖，新实验换新目录，已有训练快照则按第 5 节续训。
 
 训练结束后执行：
 
@@ -122,7 +122,7 @@ python tools/train.py configs/massformer/massformer_r50_solar_general.py
 python tools/test.py configs/massformer/massformer_r50_solar_general.py
 ```
 
-默认评估本实验最后一次更新的 iter_20000.pth，测试完整 test。训练中仍按 val/mIoU 保存 best_mIoU_iter_N.pth；若要报告验证集最佳模型的测试分数，先将 test_checkpoint 改为实际最佳权重路径。最佳迭代号由训练结果决定，不能预先写死为 20000。
+默认评估本实验最后一次更新的 iter_110300.pth，测试完整 test。训练中仍按 val/mIoU 保存 best_mIoU_iter_N.pth；若要报告验证集最佳模型的测试分数，先将 test_checkpoint 改为实际最佳权重路径。最佳迭代号由训练结果决定，不能预先写死为 110300。
 
 本次完成配置适配和本机检查，不代表已在目标 A4000 完成训练。此前两步快速流程记录保留在 [quick_run.md](quick_run.md)，历史权重和事件文件未删除。
 
@@ -142,27 +142,40 @@ tests/ 是代码测试目录；General/test/ 是测试图像与标签目录，�
 
 | 配置项 | 当前值及用途 |
 |---|---|
-| data_root / pretrained_checkpoint | 保留原 C 盘 General 和 iter_80000.pth 路径，目标电脑位置不同时修改。 |
+| data_root / pretrained_checkpoint | 用户已改为目标电脑 E 盘路径，分别为 datasets/dis/General 和 weights/MaSS13K/iter_80000.pth；按实际位置确认。 |
 | device / launcher | 'cuda:1' / 'none'，只使用第二张可见 A4000，单进程单卡。 |
-| train_dataloader.batch_size | 4，每次更新输入四张图，无梯度累积。 |
+| train_dataloader.batch_size | 8，每次更新输入八张图，无梯度累积；目标 A4000 显存峰值仍需实际训练确认。 |
 | val/test_dataloader.batch_size | 1，逐张评估，不影响训练 batch。 |
 | 三个 dataloader.dataset.indices | None，分别使用完整 train、val、test。 |
-| num_workers / persistent_workers | 0 / False，保留 Windows 主进程加载方式；有需要再按目标 CPU/内存调整。 |
+| train 的 num_workers / persistent_workers | 2 / False，使用两个 Windows spawn 数据加载子进程，不跨迭代器保留。 |
+| val/test 的 num_workers / persistent_workers | 0 / False，验证和测试在主进程加载，允许与训练分别设置。 |
 | crop_size | (512, 512)，训练裁块及预处理尺寸。 |
-| train_cfg.max_iters / val_interval | 20000 / 1000，总更新次数及完整 val 验证间隔。 |
-| param_scheduler[0].end | 20001，匹配 max_iters+1，避免当前 MMEngine 版本提前将最后一次训练学习率降至 0。 |
+| train_cfg.max_iters / val_interval | 110300 / 2206，等效 50 轮训练，每轮完整验证一次。 |
+| param_scheduler[0].end | 110301，匹配 max_iters+1，避免当前 MMEngine 版本提前将最后一次训练学习率降至 0。 |
 | default_hooks.logger.interval / log_processor.window_size | 1 / 1，每次迭代记录当前批次原始 loss 等标量。 |
 | default_hooks.checkpoint.interval / max_keep_ckpts | 1000 / 3，每 1000 次保存权重，常规快照最多保留三份，最佳权重另存。 |
 | custom_hooks[0].interval / fixed_vis_names | 1000，固定同四张 val 图，保存原图/GT/预测/叠加；结束时也保存。 |
 | optim_wrapper | FP32 AdamW，基础学习率 1e-4，骨干倍率 0.1；权重衰减、梯度裁剪等在同一区域说明。 |
 | visualizer.vis_backends | LocalVisBackend + TensorboardVisBackend，同时保留本地文件和事件。 |
-| work_dir / test_work_dir | work_dirs/massformer_solar_general/exp1 下的 train / test。 |
+| work_dir / test_work_dir | work_dirs/massformer_solar_general/exp1-epoch50 下的 train / test。 |
 | test_checkpoint | 默认由 work_dir 和 train_cfg.max_iters 生成最终迭代权重路径；使用最佳模型时填写实际 best_mIoU_iter_N.pth。 |
 | load_from / resume | None / False，首次迁移训练；续训时按下方说明设置。 |
 
 修改 data_root、crop_size 后，引用它们的加载器和预处理会在重新读取配置时一起更新。修改 max_iters 时同步将调度器 end 设为 max_iters+1，默认 test_checkpoint 会随 max_iters 更新；验证、权重保存、图片保存间隔分别配置。
 
-20000 次是训练起始方案，应根据 val 曲线判断是否收敛。以当前 train=17648、batch size=4 计算，约 4412 次更新遍历一次 train，20000 次约为 4.53 轮。训练使用 train 更新参数，val 选择模型，不用 test 选模型；七类源权重迁移时只移除分类层，重新学习背景/光伏类别。
+训练次数应按实际数据量和 batch 换算。当前 train=17648、单卡 batch size=8、无梯度累积，每轮需要 17648÷8=2206 次更新，50 轮需要 2206×50=110300 次。调度器 end=110301，验证间隔为 2206；学习率仍保持 1e-4，骨干乘 0.1 后为 1e-5，auto_scale_lr.enable=False，因此改 batch 不会自动改变学习率。仍沿用作者的 IterBasedTrainLoop，日志按迭代显示，这里的 50 轮指对训练数据的等效完整遍历次数。
+
+| 单卡训练 batch size | 每轮更新次数 | 50 轮 max_iters | 调度器 end | 每轮一次 val_interval |
+|---|---:|---:|---:|---:|
+| 4 | 4412 | 220600 | 220601 | 4412 |
+| 8（当前，显存需实测） | 2206 | 110300 | 110301 | 2206 |
+| 16（需先验证显存） | 1103 | 55150 | 55151 | 1103 |
+
+表中数据量均为 17648 张，只适用于当前单卡、无梯度累积的设置；batch size、GPU 数或训练子集改变后重新计算。不要只更改 batch 而仍把原来的迭代次数当作 50 轮。此前 batch=4、20000 次仅约 4.53 轮，不能满足 50 轮目标。50 轮是本次设定的训练计划，并非所有迁移学习任务的最低要求；是否收敛、是否过拟合仍看 val 曲线，最终测试可使用验证最佳权重。
+
+训练的 num_workers=2、persistent_workers=False 是有效组合，验证和测试保持 0/False 也有效。已在本机用相同数据读取与增强流程检查两个 Windows spawn 子进程加载一批八张图；这只验证 CPU 数据加载，不代表目标 A4000 上的 batch=8 已完成前向、反向和显存测试。
+
+验证间隔 2206 对应一轮一次，训练结束的第 110300 次也会验证；它与仍为 1000 次的权重/图片间隔独立。当前 MMEngine 0.10.3 的 IterBasedTrainLoop 仅在迭代号整除 val_interval 时验证，不会自动补做未到间隔的最终验证，修改这两个值时需考虑这一点。训练使用 train 更新参数，val 选择模型，不用 test 选模型；七类源权重迁移时只移除分类层，重新学习背景/光伏类别。
 
 临时覆盖某项时才传参数，例如下面只更换输出目录，其余仍按配置：
 
@@ -214,12 +227,12 @@ python tools/train.py configs/massformer/massformer_r50_solar_general.py --work-
 
 ```python
 test_checkpoint = f'{work_dir}/iter_{train_cfg["max_iters"]}.pth'
-test_work_dir = 'work_dirs/massformer_solar_general/exp1/test'
+test_work_dir = 'work_dirs/massformer_solar_general/exp1-epoch50/test'
 test_evaluator = dict(type='IoUMetric', iou_metrics=['mIoU', 'mDice', 'mFscore'],
                       output_dir=f'{test_work_dir}/masks')
 ```
 
-先完成训练，再运行测试。默认读取 iter_20000.pth；评估验证集最佳模型时，将 test_checkpoint 改为对应实验实际生成的 best_mIoU_iter_N.pth。
+先完成训练，再运行测试。默认读取 iter_110300.pth；评估验证集最佳模型时，将 test_checkpoint 改为对应实验实际生成的 best_mIoU_iter_N.pth。
 
 随后测试命令只需配置文件：
 
@@ -234,7 +247,7 @@ python tools/test.py configs/massformer/massformer_r50_solar_general.py
 图像推理使用 tools/solar.py infer：加载模型并生成分割图，支持无标注图像和滑窗预测，不依赖 test_dataloader。直接指定 --input，例如：
 
 ```bat
-python tools/solar.py infer --device cuda:1 --checkpoint work_dirs/massformer_solar_general/exp1/train/iter_20000.pth --input "E:/待预测图像/example.tif" --output work_dirs/solar_single
+python tools/solar.py infer --device cuda:1 --checkpoint work_dirs/massformer_solar_general/exp1-epoch50/train/iter_110300.pth --input "E:/待预测图像/example.tif" --output work_dirs/solar_single
 ```
 
 将示例路径替换成真实文件或目录。先预测少量图可增加 --limit 10；处理全部输入图像时不加该参数。重跑时换新的 --output，避免与已有结果重名。
@@ -260,7 +273,7 @@ python tools/test.py configs/massformer/massformer_r50_solar_general.py
 
 本节描述此前直接修改主配置执行的历史两步检查：2 次更新、2 张 val 和 2 张 test，每次更新输出日志。当前主配置已改为第 4～5 节的 A4000 完整数据方案，历史运行仍保留在原目录，独立 quick 配置已删除。
 
-历史短流程的日志和快照间隔为 1、验证间隔为 2；当前 A4000 配置日志间隔仍为 1，快照、验证、固定图片间隔均为 1000。验证/测试逐类表在阶段结束时输出。
+历史短流程的日志和快照间隔为 1、验证间隔为 2；当前 A4000 配置日志间隔仍为 1，验证间隔为 2206，快照和固定图片间隔为 1000。验证/测试逐类表在阶段结束时输出。
 
 当前 work_dirs 只包含 .cache/ 和本次 massformer_solar_general/。旧环境核查、预览及历次检查目录已删除，其历史说明保留在 changes.md。新目录核心结构为：
 
@@ -295,7 +308,7 @@ work_dirs/massformer_solar_general/
 
 本次日志 loss 为 193.8103、180.0586；val mIoU=40.33%，test mIoU=55.50%，test 光伏类 IoU=12.96%。这些只是两次更新和两张图的流程检查结果，不能当作全量精度。已核对 loss 有限、正确权重加载、两张 PNG 尺寸和取值，保存的实际配置与本次主配置相符，以及原预训练权重哈希不变。
 
-完整文件树、逐项日志解释、权重大小及复现记录见 [quick_run.md](quick_run.md)。此前全量数据检查、环境重建、15 项代码测试等历史结论见 changes.md；历史产物已清理。**正式 20000 次训练、全量测试精度、AMP 和目标第二张 RTX A4000 尚未实测。**
+完整文件树、逐项日志解释、权重大小及复现记录见 [quick_run.md](quick_run.md)。此前全量数据检查、环境重建、15 项代码测试等历史结论见 changes.md；历史产物已清理。**正式 110300 次训练、全量测试精度、AMP 和目标第二张 RTX A4000 尚未实测。**
 
 | 现象 | 排查与处理 |
 |---|---|
@@ -307,7 +320,7 @@ work_dirs/massformer_solar_general/
 | CondaError: Run conda init before conda activate，或 PowerShell profile.ps1 被禁止 | 从开始菜单打开 Anaconda Prompt，再激活 massformer。 |
 | 找不到源权重或数据 | 训练时修改配置中的 data_root、pretrained_checkpoint 或 load_from；检查、预览、推理使用对应的 --data-root、--checkpoint 或 --input。 |
 | 无法保存或输出已存在 | 对新实验更换 --work-dir，对预测更换 --output；有训练快照时才在原目录续训。 |
-| TensorBoard 没有 Images | 检查当前服务的 --logdir 是否包含本次训练目录。当前 A4000 实验位于 exp1，历史固定图检查位于 fixed_visualization_run；在原 TensorBoard 终端按 Ctrl+C 后用第 9 节命令重启，再刷新浏览器。固定图片要到第 1000 次更新才首次保存，只启动新命令但仍访问旧服务端口会继续看到旧目录。 |
+| TensorBoard 没有 Images | 检查当前服务的 --logdir 是否包含本次训练目录。当前 A4000 实验位于 exp1-epoch50，历史固定图检查位于 fixed_visualization_run；在原 TensorBoard 终端按 Ctrl+C 后用第 9 节命令重启，再刷新浏览器。固定图片要到第 1000 次更新才首次保存，只启动新命令但仍访问旧服务端口会继续看到旧目录。 |
 | No module named mmcv._ext / DLL load failed | 核对 CUDA 版 PyTorch、匹配的 MMCV wheel、Python 位数与 VC++ 运行库；不要装 mmcv-lite。 |
 | CUDA 不可用 / invalid device ordinal | 核对 CUDA 版 PyTorch、驱动与可见 GPU 数；训练仅有一张可见卡时将配置 device 改为 cuda:0，或临时传 --cfg-options device=cuda:0。 |
 | Expected more than 1 value per channel | 使用二分类配置且保留 norm_eval，不要关闭单图训练的 BN 固定设置。 |
@@ -363,7 +376,7 @@ tensorboard --logdir work_dirs/massformer_solar_general --host 127.0.0.1 --port 
 
 2026-11-23 已直接核查当前 6006 服务：logdir 为 `work_dirs/massformer_solar_general/fixed_visualization_run`，Scalars 插件已启用，当时最新四栏训练运行包含 39 个标量标签。服务的 `train/loss` 接口实际返回 step=1 的 193.8116455 和 step=2 的 166.3241882。随后在独立 Chrome 会话复现了上述纵轴问题：仅选最新训练、Smoothing=0、异常值过滤开启时，loss 和 grad_norm 的纵轴均为 [0, 1]；关闭过滤后 loss 纵轴恢复 [160, 200]、grad_norm 恢复 [1000, 9000]，两条曲线均可见。训练只有两次更新，所以每条曲线只有两个点；结束后不会继续产生新点。原生测试日志没有训练 loss，测试指标仍查看对应测试 JSON 和 .log。
 
-主配置 `configs/massformer/massformer_r50_solar_general.py` 的可调设置已添加同行末尾的中文说明，并显式列出常用优化器、梯度裁剪、参数组和主要损失系数。当前已按第 4～5 节切换 A4000 完整数据训练，device='cuda:1'，日志仍每次迭代记录。上面的两点曲线问题与数值属于此前快速检查；新训练在 Scalars/Images 中选择 exp1/train/实际时间戳/vis_data。
+主配置 `configs/massformer/massformer_r50_solar_general.py` 的可调设置已添加同行末尾的中文说明，并显式列出常用优化器、梯度裁剪、参数组和主要损失系数。当前已按第 4～5 节切换 A4000 完整数据训练，device='cuda:1'，日志仍每次迭代记录。上面的两点曲线问题与数值属于此前快速检查；新训练在 Scalars/Images 中选择 exp1-epoch50/train/实际时间戳/vis_data。
 
 ### 页面内容及文件位置
 
@@ -393,7 +406,7 @@ tensorboard --logdir work_dirs/massformer_solar_general --host 127.0.0.1 --port 
 
 最初后端接入检查的两个 train/loss 点在 step=1、2，值约为 193.8103、166.3077；val/mIoU 在 step=2，值约 40.33，并包含 config/text_summary 文本。新的数值 JSON 使用 train/、val/ 前缀，与接入前旧 JSON 的无前缀键不同。
 
-以下为此前 TensorBoard 两步验证的历史记录：当时将 PolyLR.end 从 2 改为 3，确认两轮均使用非零学习率、模型参数均有变化。该次输出位于 work_dirs/massformer_solar_general/tensorboard_run/train 与 test，train 时间戳为 20261123_163000、test 时间戳为 20261123_163034；旧结果保留。当前 A4000 配置及 exp1 路径见第 4～5 节。
+以下为此前 TensorBoard 两步验证的历史记录：当时将 PolyLR.end 从 2 改为 3，确认两轮均使用非零学习率、模型参数均有变化。该次输出位于 work_dirs/massformer_solar_general/tensorboard_run/train 与 test，train 时间戳为 20261123_163000、test 时间戳为 20261123_163034；旧结果保留。当前 A4000 配置及 exp1-epoch50 路径见第 4～5 节。
 
 ### 新配置重跑结果（2026-11-23）
 
@@ -437,7 +450,7 @@ tensorboard --logdir work_dirs/massformer_solar_general/tensorboard_run --port 6
 
 文件名最后的数字为训练全局迭代号；正式训练会是 1000、2000 等。打开 TensorBoard 的 Images，选择 fixed_val_01_… 到 fixed_val_04_… 四个标签，使用 step 滑块查看同一张图在不同训练阶段的效果。本功能为程序自动生成的中间分割结果，权重快照、标量日志与图片分别保存。
 
-当前 A4000 配置输出为 work_dirs/massformer_solar_general/exp1/train 和 exp1/test。此前四栏与双栏检查结果仍分别保留在 fixed_visualization_run/four_panel_run 和 fixed_visualization_run/train 下。仍使用原有两条入口命令，不另建配置或训练循环。
+当前 A4000 配置输出为 work_dirs/massformer_solar_general/exp1-epoch50/train 和 exp1-epoch50/test。此前四栏与双栏检查结果仍分别保留在 fixed_visualization_run/four_panel_run 和 fixed_visualization_run/train 下。仍使用原有两条入口命令，不另建配置或训练循环。
 
 ```bat
 python tools/train.py configs/massformer/massformer_r50_solar_general.py
@@ -447,10 +460,10 @@ python tools/test.py configs/massformer/massformer_r50_solar_general.py
 只查看当前 A4000 实验的图像和曲线可运行（训练产生事件后，在页面选择 train/实际时间戳/vis_data）：
 
 ```bat
-tensorboard --logdir work_dirs/massformer_solar_general/exp1 --port 6006
+tensorboard --logdir work_dirs/massformer_solar_general/exp1-epoch50 --port 6006
 ```
 
-若 6006 端口仍是此前读取 fixed_visualization_run 的服务，先在该 TensorBoard 终端 Ctrl+C，再用上面命令启动并刷新页面；旧服务不会读取位于 exp1 的新事件。第 8 节读取 massformer_solar_general 总目录的命令也可同时查看新旧实验。
+若 6006 端口仍是此前读取 fixed_visualization_run 的服务，先在该 TensorBoard 终端 Ctrl+C，再用上面命令启动并刷新页面；旧服务不会读取位于 exp1-epoch50 的新事件。第 8 节读取 massformer_solar_general 总目录的命令也可同时查看新旧实验。
 
 新增的 FixedSampleVisualizationHook 只负责固定样本快照；原 SegVisualizationHook 的批次抽图保持原设置，不会额外把整个验证集都保存成图片。
 

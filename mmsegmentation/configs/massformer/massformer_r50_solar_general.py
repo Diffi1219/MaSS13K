@@ -1,4 +1,4 @@
-"""General 光伏分割：Windows 单张 RTX A4000（第二张可见卡）完整数据训练配置。"""
+"""General 光伏分割：Windows 第二张可见 RTX A4000，单卡 batch=8，完整训练集等效 50 轮。"""
 _base_ = ['./massformer_r50_8xb2-90k_mass13k-1024x1024.py']  # 继承作者模型及其基础配置；本文件同名项覆盖继承值，未列出的网络结构继续继承。
 
 
@@ -12,7 +12,7 @@ custom_imports = dict(  # 注册模型依赖、光伏数据读取和固定图像
         'mmseg.engine.hooks.fixed_sample_visualization_hook',  # 固定四张图的效果图保存组件。
     ],
     allow_failed_imports=False)  # 组件导入失败即报错。
-data_root = 'C:/ZZworkspace/zyworkspace/project/datasets/dis/General'  # 数据根目录，包含 train、val、test 下的 image 和 label。
+data_root = 'E:/zyworkspace/project/datasets/dis/General'  # 数据根目录，包含 train、val、test 下的 image 和 label。
 device = 'cuda:1'  # 目标电脑第二张可见 RTX A4000；未设置 CUDA_VISIBLE_DEVICES 时对应 nvidia-smi 的 GPU 1。
 launcher = 'none'  # 单进程单卡；原 train.py/test.py 据此不启动分布式通信。
 randomness = dict(seed=42)  # 随机种子，影响初始化、采样和增强；不保证跨设备完全一致。
@@ -57,8 +57,8 @@ model = dict(  # 在作者模型上覆盖光伏任务设置；训练、验证、
 # ============================================================================
 # 2. train 训练：tools/train.py 使用，更新模型参数
 # ============================================================================
-work_dir = 'work_dirs/massformer_solar_general/exp1/train'  # 训练权重、配置及时间戳日志目录；新实验换新目录，续训沿用原目录。
-pretrained_checkpoint = 'C:/ZZworkspace/zyworkspace/project/weights/cv/MaSS13K/iter_80000.pth'  # 作者七类源权重；首次训练排除分类层，生成光伏初始化权重。
+work_dir = 'work_dirs/massformer_solar_general/exp1-epoch50/train'  # 训练权重、配置及时间戳日志目录；新实验换新目录，续训沿用原目录。
+pretrained_checkpoint = 'E:/zyworkspace/project/weights/MaSS13K/iter_80000.pth'  # 作者七类源权重；首次训练排除分类层，生成光伏初始化权重。
 load_from = None  # 非空时直接加载该权重并优先于源权重转换；resume=False 时不恢复优化器和迭代进度。
 resume = False  # True 恢复训练进度；load_from=None 时从 work_dir 的 last_checkpoint 查找，不控制测试权重。
 train_pipeline = [  # 顺序执行训练读取和增强，不用于 val/test。
@@ -79,8 +79,8 @@ train_pipeline = [  # 顺序执行训练读取和增强，不用于 val/test。
 ]
 train_dataloader = dict(  # 训练加载设置；当前单卡无梯度累积，每次迭代处理一个 batch。
     _delete_=True,  # 完全替换继承的数据加载配置，防止残留作者数据集参数。
-    batch_size=4,  # 单张 A4000 每次更新输入四张 512×512 图像，保留当前设置；不累积梯度。
-    num_workers=0,  # Windows 在主进程加载数据；需要并行加载时再按目标电脑 CPU/内存调整。
+    batch_size=8,  # 单张 A4000 每次更新输入八张 512×512 图像，不累积梯度；目标卡实际显存占用需训练确认。
+    num_workers=2,  # 使用两个数据加载子进程，Windows 使用上方 spawn；遇到加载问题可改为 0 排查。
     persistent_workers=False,  # 是否保留加载子进程；num_workers=0 时必须为 False。
     sampler=dict(
         type='InfiniteSampler',  # 按迭代训练持续循环采样，遍历完数据后继续下一轮。
@@ -117,12 +117,12 @@ param_scheduler = [dict(  # 学习率计划；总训练次数变化时同步修�
     eta_min=0.0,  # 衰减后的最低学习率。
     power=0.9,  # 衰减曲线指数。
     begin=0,  # 从第 0 次迭代开始调度。
-    end=20001,  # 与下方 max_iters=20000 配套；MMEngine 0.10.3 用 max_iters+1 避免最后一次训练学习率提前变为 0。
+    end=110301,  # 与下方 max_iters=110300 配套；MMEngine 0.10.3 用 max_iters+1 避免最后一次训练学习率提前变为 0。
     by_epoch=False)]  # 每次迭代更新学习率，与训练循环一致。
 train_cfg = dict(  # 训练循环及验证频率，验证使用第 3 节配置。
     type='IterBasedTrainLoop',  # 按迭代次数训练，一次迭代处理一个 batch。
-    max_iters=20000,  # 正式训练起始方案：更新 20000 次，根据完整 val 的收敛情况调整并同步修改调度器 end。
-    val_interval=1000)  # 每 1000 次更新评估完整 val，用于观察指标和选择最佳权重。
+    max_iters=110300,  # 单卡、无梯度累积：17648 张训练图 ÷ batch_size=8 × 50 轮；改数据量或 batch 后重新换算并同步修改调度器 end。
+    val_interval=2206)  # 当前每遍历一轮训练数据评估完整 val 一次，50 轮结束时也会验证；与权重/图片保存间隔独立。
 default_hooks = dict(  # 原生训练 Hook，其他计时、调度等 Hook 继续继承。
     logger=dict(
         interval=1,  # 每隔多少次训练写 .log、JSON 和 TensorBoard；1 表示每次迭代记录。
@@ -183,7 +183,7 @@ custom_hooks = [dict(  # 额外前向保存原图/GT/预测/叠加四栏，不�
 # 4. test 测试：tools/test.py 单独执行，不参与训练及选模型
 # ============================================================================
 test_checkpoint = f'{work_dir}/iter_{train_cfg["max_iters"]}.pth'  # 默认测试最后一次更新的权重；评估验证集最佳模型时改为实际 best_mIoU_iter_N.pth，最佳迭代号无法预先确定。
-test_work_dir = 'work_dirs/massformer_solar_general/exp1/test'  # 本实验测试日志、配置及指标 JSON 目录，与 exp1/train 配对。
+test_work_dir = 'work_dirs/massformer_solar_general/exp1-epoch50/test'  # 本实验测试日志、配置及指标 JSON 目录，与 exp1-epoch50/train 配对。
 test_pipeline = [  # 与 val 独立定义，便于分别调整测试预处理。
     dict(type='LoadSolarImage'),  # 读取测试原图。
     dict(type='LoadSolarAnnotations'),  # 读取测试 GT 用于算分，无标签图像请使用 infer。
