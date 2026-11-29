@@ -1,7 +1,7 @@
 _base_ = ['../_base_/default_runtime.py', '../_base_/datasets/mass13k.py']
 custom_imports = dict(imports='mmdet.models', allow_failed_imports=False)
 crop_size = (512,512)
-# Relative to mmsegmentation/. tools/pv.py resolves these on every machine.
+# Relative to mmsegmentation/. tools/pv.py resolves these on every machine.111
 data_root = '../../../../datasets/dis/General'
 env_cfg = dict(mp_cfg=dict(mp_start_method='spawn', opencv_num_threads=0),
                dist_cfg=dict(backend='gloo'))
