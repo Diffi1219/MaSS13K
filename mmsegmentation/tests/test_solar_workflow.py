@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import cv2
 import numpy as np
 from PIL import Image
 import torch
@@ -24,6 +25,7 @@ test_spec.loader.exec_module(native_test)
 class SolarWorkflowTests(unittest.TestCase):
     def _fixed_preview_fixture(self, directory):
         from types import SimpleNamespace
+        from mmengine.visualization.vis_backend import TensorboardVisBackend
         from mmengine.structures import PixelData
         root = Path(directory)
         (root / 'image').mkdir()
@@ -53,18 +55,21 @@ class SolarWorkflowTests(unittest.TestCase):
                 return [sample]
 
         meta = dict(classes=('background', 'solar_panel'), palette=[[0, 0, 0], [255, 80, 0]])
+        tensorboard_backend = Mock(spec=TensorboardVisBackend)
         runner = SimpleNamespace(
             model=PreviewModel(), iter=0, max_iters=2, logger=Mock(),
             visualizer=SimpleNamespace(dataset_meta=dict(original=True), alpha=0.8,
-                                       add_image=Mock()),
+                                       _vis_backends={
+                                           'TensorboardVisBackend':
+                                           tensorboard_backend}),
             train_dataloader=SimpleNamespace(dataset=SimpleNamespace(metainfo=meta)))
-        return runner, pairs
+        return runner, pairs, tensorboard_backend
 
     def test_fixed_previews_keep_samples_steps_and_training_state(self):
         import random
         from mmseg.engine.hooks.fixed_sample_visualization_hook import FixedSampleVisualizationHook
         with tempfile.TemporaryDirectory() as tmp:
-            runner, pairs = self._fixed_preview_fixture(tmp)
+            runner, pairs, tensorboard_backend = self._fixed_preview_fixture(tmp)
             hook = FixedSampleVisualizationHook(tmp, pairs, interval=1)
             hook.before_train(runner)
             flags = [module.training for module in runner.model.modules()]
@@ -75,7 +80,7 @@ class SolarWorkflowTests(unittest.TestCase):
             hook.after_train_iter(runner, 0)  # Same callback must not duplicate images.
             runner.iter = 1
             hook.after_train_iter(runner, 1)
-            calls = runner.visualizer.add_image.call_args_list
+            calls = tensorboard_backend.add_image.call_args_list
             self.assertEqual(len(calls), 8)
             self.assertEqual([call.args[0] for call in calls[:4]],
                              [call.args[0] for call in calls[4:]])
@@ -103,13 +108,108 @@ class SolarWorkflowTests(unittest.TestCase):
         np.testing.assert_array_equal(body[:, 16:24], np.repeat((pred*255)[..., None], 3, axis=2))
         overlay = body[:, 24:]
         np.testing.assert_array_equal(overlay[pred == 0], image[pred == 0])
-        np.testing.assert_array_equal(overlay[2, 3], [137, 60, 30])
+        np.testing.assert_array_equal(overlay[2, 3], [10, 147, 30])
         np.testing.assert_array_equal(image[2, 3], [20, 40, 60])
+
+    def test_test_prediction_hook_saves_visual_tif_and_only_remote_preview(self):
+        from mmengine.visualization.vis_backend import TensorboardVisBackend
+        from mmengine.structures import PixelData
+        from mmseg.engine.hooks.fixed_sample_visualization_hook import (
+            TestPredictionVisualizationHook)
+        from mmseg.structures import SegDataSample
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_root = root / 'dataset/test/image'
+            image_root.mkdir(parents=True)
+            image = np.full((6, 8, 3), [20, 40, 60], dtype=np.uint8)
+            image_path = image_root / 'scene.tif'
+            Image.fromarray(image).save(image_path)
+            prediction = np.zeros((6, 8), dtype=np.uint8)
+            prediction[2, 3] = 1
+            output = SegDataSample(metainfo=dict(img_path=str(image_path)))
+            output.gt_sem_seg = PixelData(data=torch.from_numpy(prediction)[None])
+            output.pred_sem_seg = PixelData(data=torch.from_numpy(prediction)[None])
+            timestamp = '20261205_170001_654321'
+            backend = TensorboardVisBackend(
+                save_dir=str(root / 'test' / timestamp / 'vis_data'))
+            visualizer = SimpleNamespace(
+                _vis_backends={'TensorboardVisBackend': backend})
+            runner = SimpleNamespace(work_dir=str(root / 'test'),
+                                     timestamp=timestamp, logger=Mock(),
+                                     visualizer=visualizer)
+            hook = TestPredictionVisualizationHook(
+                image_root, output_dir='vis', alpha=0.5,
+                tensorboard_images=1)
+
+            hook.before_test(runner)
+            hook.after_test_iter(
+                runner, 0, [dict(data_samples=[output])], [output])
+            hook.after_test(runner)
+
+            saved_path = root / 'test' / timestamp / 'vis/scene.tif'
+            self.assertTrue(saved_path.is_file())
+            saved_array = cv2.imread(str(saved_path), cv2.IMREAD_UNCHANGED)
+            self.assertEqual(saved_array.shape, prediction.shape)
+            np.testing.assert_array_equal(saved_array, prediction * 255)
+            self.assertFalse(any((root / 'test').rglob('vis_image')))
+            self.assertTrue(any(
+                (root / 'test' / timestamp / 'vis_data').glob(
+                    'events.out.tfevents.*')))
+
+    def test_validation_preview_hook_shows_first_four_on_every_validation(self):
+        from mmengine.structures import PixelData
+        from mmengine.visualization.vis_backend import TensorboardVisBackend
+        from mmseg.engine.hooks.fixed_sample_visualization_hook import (
+            ValidationSampleVisualizationHook)
+        from mmseg.structures import SegDataSample
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outputs = []
+            prediction = np.zeros((6, 8), dtype=np.uint8)
+            prediction[2, 3] = 1
+            for index in range(5):
+                image_path = root / f'image_{index}.tif'
+                Image.new('RGB', (8, 6), (20, 40, 60)).save(image_path)
+                output = SegDataSample(metainfo=dict(img_path=str(image_path)))
+                output.gt_sem_seg = PixelData(
+                    data=torch.from_numpy(prediction)[None])
+                output.pred_sem_seg = PixelData(
+                    data=torch.from_numpy(prediction)[None])
+                outputs.append(output)
+
+            backend = Mock(spec=TensorboardVisBackend)
+            runner = SimpleNamespace(
+                iter=2206, logger=Mock(),
+                visualizer=SimpleNamespace(
+                    _vis_backends={'TensorboardVisBackend': backend}))
+            hook = ValidationSampleVisualizationHook(samples=4)
+
+            for validation_round in range(2):
+                runner.iter = 2206 * (validation_round + 1)
+                hook.before_val_epoch(runner)
+                for index, output in enumerate(outputs):
+                    hook.after_val_iter(
+                        runner, index, [dict(data_samples=[output])], [output])
+
+            calls = backend.add_image.call_args_list
+            self.assertEqual(len(calls), 8)
+            self.assertEqual([call.args[0] for call in calls[:4]], [
+                'val_fixed_01_image_0', 'val_fixed_02_image_1',
+                'val_fixed_03_image_2', 'val_fixed_04_image_3'])
+            self.assertEqual([call.args[0] for call in calls[4:]], [
+                'val_fixed_01_image_0', 'val_fixed_02_image_1',
+                'val_fixed_03_image_2', 'val_fixed_04_image_3'])
+            self.assertEqual([call.kwargs['step'] for call in calls],
+                             [2206] * 4 + [4412] * 4)
 
     def test_fixed_preview_interval_and_error_restore_state(self):
         from mmseg.engine.hooks.fixed_sample_visualization_hook import FixedSampleVisualizationHook
         with tempfile.TemporaryDirectory() as tmp:
-            runner, pairs = self._fixed_preview_fixture(tmp)
+            runner, pairs, _ = self._fixed_preview_fixture(tmp)
             hook = FixedSampleVisualizationHook(tmp, pairs, interval=2, draw_last=False)
             hook.before_train(runner)
             with patch.object(runner.model, 'val_step', side_effect=RuntimeError('probe')) as predict:
@@ -335,6 +435,23 @@ class SolarWorkflowTests(unittest.TestCase):
                 cfg = native_test.load_config(native_test.parse_args())
             self.assertEqual(cfg.load_from, 'explicit.pth')
             self.assertEqual(Path(cfg.work_dir), Path(tmp))
+
+    def test_native_evaluation_resolves_latest_best_checkpoint_wildcard(self):
+        import os
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            config = self._training_config_file(tmp)
+            older = Path(tmp) / 'best_mIoU_iter_10.pth'
+            newer = Path(tmp) / 'best_mIoU_iter_20.pth'
+            older.touch()
+            newer.touch()
+            os.utime(older, (100, 100))
+            os.utime(newer, (200, 200))
+            with config.open('a', encoding='utf-8') as file:
+                file.write(f'test_checkpoint = {str(Path(tmp) / "best_mIoU_iter_*.pth")!r}\n')
+            with patch.object(sys, 'argv', ['test.py', str(config)]):
+                cfg = native_test.load_config(native_test.parse_args())
+            self.assertEqual(cfg.load_from, str(newer))
 
     def test_native_evaluation_missing_checkpoint_is_rejected(self):
         import sys

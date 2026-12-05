@@ -9,7 +9,7 @@ custom_imports = dict(  # 注册模型依赖、光伏数据读取和固定图像
     imports=[
         'mmdet.models',  # 模型依赖的 MMDetection 组件。
         'mmseg.datasets.solar',  # General 数据集及图像、标签读取组件。
-        'mmseg.engine.hooks.fixed_sample_visualization_hook',  # 固定四张图的效果图保存组件。
+        'mmseg.engine.hooks.fixed_sample_visualization_hook',  # 固定四联图和全测试集叠加图保存组件。
     ],
     allow_failed_imports=False)  # 组件导入失败即报错。
 data_root = 'E:/zyworkspace/project/datasets/dis/General'  # 数据根目录，包含 train、val、test 下的 image 和 label。
@@ -161,29 +161,25 @@ val_cfg = dict(type='ValLoop')  # 原生验证循环，只前向算分，不更�
 val_evaluator = dict(  # 验证指标，最佳模型按 default_hooks.checkpoint.save_best 选择。
     type='IoUMetric',  # 原生分割评估器。
     iou_metrics=['mIoU', 'mDice', 'mFscore'])  # 输出 IoU、Dice、F-score 等指标，以百分比表示。
-fixed_vis_names = [  # 验证集排序前四张的文件名主干，不含扩展名；不受 val_dataloader.indices 限制。
-    'F47Mosaic_F47D001008_00000018',  # 第 1 张固定图，后续保存点使用同一张。
-    'F48Mosaic_F48D001002_00000043',  # 第 2 张固定图。
-    'F48Mosaic_F48D002001_00000057',  # 第 3 张固定图。
-    'F48Mosaic_F48D002003_00000091',  # 第 4 张固定图。
-]
-custom_hooks = [dict(  # 额外前向保存原图/GT/预测/叠加四栏，不更新参数，也不代替 val 指标计算。
-    type='FixedSampleVisualizationHook',  # 通过现有后端保存 PNG 和 TensorBoard Images。
-    data_root=data_root,  # 固定样本路径的公共根目录。
-    samples=[dict(
-        img_path=f'val/image/{name}.tif',  # 原图相对路径，更换数据时同步修改目录和扩展名。
-        seg_map_path=f'val/label/{name}.tif',  # GT 相对路径，必须与原图尺寸一致。
-    ) for name in fixed_vis_names],  # 按上述文件名生成固定列表，不随机抽样。
-    interval=1000,  # 每 1000 次更新保存固定四张验证图的四栏对比，不受 val_interval 控制。
-    draw_last=True,  # 结束时未到间隔也保存最终效果，已在间隔点保存则不重复。
-    alpha=0.5)]  # 预测光伏颜色的混合比例，0 为原图、1 为纯色；不影响原图/GT/预测栏。
+custom_hooks = [dict(  # 每次完整验证记录验证集顺序前 4 张四联图。
+    type='ValidationSampleVisualizationHook',
+    samples=4,
+    alpha=0.5),  # 最后一栏仅用绿色显示预测区域。
+    dict(  # 独立测试阶段记录前 20 张测试四联图并导出全部预测。
+    type='TestPredictionVisualizationHook',
+    image_root=f'{data_root}/test/image',
+    output_dir='vis',  # 相对测试时间戳目录，最终为 配置名/时间戳/vis。
+    alpha=0.5,  # 四联图最后一栏只给预测前景叠加绿色，背景保持原图。
+    tensorboard_images=20)]  # TensorBoard 只展示测试集前 20 张；vis 保存全部预测 tif。
 
 
 # ============================================================================
 # 4. test 测试：tools/test.py 单独执行，不参与训练及选模型
 # ============================================================================
-test_checkpoint = f'{work_dir}/iter_{train_cfg["max_iters"]}.pth'  # 默认测试最后一次更新的权重；评估验证集最佳模型时改为实际 best_mIoU_iter_N.pth，最佳迭代号无法预先确定。
-test_work_dir = 'work_dirs/massformer_solar_general/exp1-epoch50/test'  # 本实验测试日志、配置及指标 JSON 目录，与 exp1-epoch50/train 配对。
+test_checkpoint = f'{work_dir}/best_mIoU_iter_*.pth'  # 自动选择验证集 mIoU 最佳权重；具体迭代号由 tools/test.py 运行时解析。
+test_work_dir = (  # 配置名子目录用于隔离同一实验下不同配置的测试输出。
+    'work_dirs/massformer_solar_general/exp1-epoch50/test/'
+    'massformer_r50_solar_general')
 test_pipeline = [  # 与 val 独立定义，便于分别调整测试预处理。
     dict(type='LoadSolarImage'),  # 读取测试原图。
     dict(type='LoadSolarAnnotations'),  # 读取测试 GT 用于算分，无标签图像请使用 infer。
@@ -206,7 +202,6 @@ test_dataloader = dict(  # 单独执行 tools/test.py 时使用，训练结束�
             seg_map_path='test/label'),  # 测试标签子目录。
         pipeline=test_pipeline))  # 使用上述测试流程。
 test_cfg = dict(type='TestLoop')  # 原生测试循环，与 model.test_cfg 的整图/滑窗预测设置不同。
-test_evaluator = dict(  # 测试算分及预测掩码导出。
+test_evaluator = dict(  # 测试算分；预测 tif 由测试可视化 Hook 导出。
     type='IoUMetric',  # 原生分割评估器，读取测试 GT 算分。
-    iou_metrics=['mIoU', 'mDice', 'mFscore'],  # 测试报告指标，与验证指标独立设置。
-    output_dir=f'{test_work_dir}/masks')  # 仅保存预测类别掩码 PNG，不保存测试日志。
+    iou_metrics=['mIoU', 'mDice', 'mFscore'])  # 测试报告指标；预测 tif 由上方测试 Hook 导出。

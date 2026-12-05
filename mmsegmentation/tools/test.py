@@ -1,5 +1,6 @@
 # Copyright (c) OpenMMLab. All rights reserved.
 import argparse
+from glob import has_magic
 import os
 import os.path as osp
 from pathlib import Path
@@ -89,6 +90,22 @@ def trigger_visualization_hook(cfg, args):
     return cfg
 
 
+def resolve_checkpoint_path(checkpoint):
+    """Resolve the newest match for a best-checkpoint wildcard."""
+    checkpoint = str(checkpoint)
+    if not has_magic(checkpoint):
+        return checkpoint
+    pattern = Path(checkpoint)
+    matches = [path for path in pattern.parent.glob(pattern.name)
+               if path.is_file()]
+    if not matches:
+        raise FileNotFoundError(
+            f'No checkpoint matched {checkpoint}. Train the experiment first '
+            'or pass an explicit checkpoint.')
+    latest = max(matches, key=lambda path: path.stat().st_mtime)
+    return str(latest)
+
+
 def load_config(args):
     # load config
     cfg = Config.fromfile(args.config)
@@ -109,8 +126,11 @@ def load_config(args):
         cfg.work_dir = osp.join('./work_dirs',
                                 osp.splitext(osp.basename(args.config))[0])
 
-    cfg.load_from = (args.checkpoint if args.checkpoint is not None else
-                     cfg.get('test_checkpoint') or cfg.get('load_from'))
+    selected_checkpoint = (
+        args.checkpoint if args.checkpoint is not None else
+        cfg.get('test_checkpoint') or cfg.get('load_from'))
+    cfg.load_from = (resolve_checkpoint_path(selected_checkpoint)
+                     if selected_checkpoint else None)
     if not cfg.load_from:
         raise ValueError('Set test_checkpoint to an actual trained checkpoint in the config, '
                          'or pass a checkpoint after the config path. load_from is also supported.')
